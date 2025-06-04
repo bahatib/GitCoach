@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import jsPDF from 'jspdf';
 
@@ -20,7 +20,38 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
+// Loading component for Suspense fallback
+function LoadingFallback() {
+  return (
+    <div className="min-h-screen w-full flex items-center justify-center bg-gray-900">
+      <div className="max-w-md w-full px-6 py-8 rounded-lg bg-black/50 backdrop-blur-md border border-blue-500/30 shadow-lg shadow-blue-500/10">
+        <div className="flex flex-col items-center justify-center space-y-6 text-center">
+          <div className="relative w-24 h-24">
+            <div className="absolute inset-0 rounded-full border-t-2 border-blue-500 animate-spin"></div>
+            <div className="absolute inset-0 flex items-center justify-center">
+              <Shield className="h-12 w-12 text-blue-400" />
+            </div>
+          </div>
+          <h2 className="text-xl font-mono font-semibold text-white">
+            Loading Security Data...
+          </h2>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Main component wrapped in Suspense
 const SecurityDashboard = () => {
+  return (
+    <Suspense fallback={<LoadingFallback />}>
+      <SecurityDashboardContent />
+    </Suspense>
+  );
+};
+
+// Content component that uses useSearchParams
+const SecurityDashboardContent = () => {
   const [loading, setLoading] = React.useState(true);
   const [loadingProgress, setLoadingProgress] = React.useState(0);
   const [isGeneratingFixes, setIsGeneratingFixes] = React.useState(false);
