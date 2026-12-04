@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRouter } from "next/navigation";
+import { tokenFor } from "@/lib/githubAuth";
+import { GithubAccess } from "@/components/GithubAccess";
 import {
   Shield,
   Search,
@@ -23,8 +25,8 @@ export default function Home() {
   const [error, setError] = useState("");
   const router = useRouter();
 
-  const handleScan = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleScan = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!repoUrl) {
       setError("Please enter a repository URL");
       return;
@@ -45,7 +47,7 @@ export default function Home() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ repo_url: repoUrl }), // Ensure this matches the backend expected format
+        body: JSON.stringify({ repo_url: repoUrl, token: tokenFor(repoUrl) }),
       });
 
       const data = await response.json();
@@ -103,6 +105,7 @@ export default function Home() {
             ) : (
               <CyberScanForm
                 onScan={handleScan}
+                onAccessReady={() => (repoUrl ? handleScan() : setError("Enter the repository URL, then scan"))}
                 repoUrl={repoUrl}
                 setRepoUrl={setRepoUrl}
                 error={error}
@@ -157,15 +160,18 @@ export default function Home() {
 // Cyber-themed Scan Form
 function CyberScanForm({
   onScan,
+  onAccessReady,
   repoUrl,
   setRepoUrl,
   error,
 }: {
   onScan: (e: React.FormEvent) => void;
+  onAccessReady: () => void;
   repoUrl: string;
   setRepoUrl: (url: string) => void;
   error: string;
 }) {
+  const [privateOpen, setPrivateOpen] = useState(false);
   return (
     <div className="bg-black/40 backdrop-blur-sm rounded-xl border border-blue-500/30 p-8 hover:shadow-lg hover:shadow-blue-500/10 transition-all">
       <div className="flex items-center justify-center mb-6">
@@ -226,6 +232,21 @@ function CyberScanForm({
           </p>
         </div>
       </form>
+
+      <div className="mt-4 border-t border-blue-500/20 pt-4">
+        <button
+          type="button"
+          onClick={() => setPrivateOpen(!privateOpen)}
+          className="w-full flex items-center justify-center gap-2 text-sm font-mono text-blue-300 hover:text-blue-200"
+        >
+          <Lock className="h-4 w-4" /> Scanning a private repository? {privateOpen ? "▴" : "▾"}
+        </button>
+        {privateOpen && (
+          <div className="mt-4">
+            <GithubAccess compact onToken={onAccessReady} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -3,6 +3,8 @@
 import React, { Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { exportPdfReport } from "@/lib/pdfReport";
+import { tokenFor } from "@/lib/githubAuth";
+import { GithubAccess } from "@/components/GithubAccess";
 
 import {
   Shield,
@@ -70,6 +72,8 @@ const SecurityDashboardContent = () => {
   const [progressMap, setProgressMap] = React.useState<Record<string, { status: string; detail: string }>>({});
   const [fixError, setFixError] = React.useState<string | null>(null);
   const pollRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [failure, setFailure] = React.useState<{ code?: string; repoUrl?: string; branch?: string } | null>(null);
+  const [starting, setStarting] = React.useState(false);
 
   // Scans run in the background on the server: poll until it is finished
   const fetchScanResults = React.useCallback(async () => {
@@ -83,7 +87,10 @@ const SecurityDashboardContent = () => {
         const response = await fetch(`${apiUrl}/api/scan/${scanId}/status`);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || `Error fetching scan results: ${response.status}`);
-        if (data.status === "failed") throw new Error(data.error || "The scan failed");
+        if (data.status === "failed") {
+          setFailure({ code: data.errorCode, repoUrl: data.repoUrl, branch: data.branch });
+          throw new Error(data.error || "The scan failed");
+        }
         if (data.status === "completed") {
           setScanResults(data);
           setLoadingProgress(100);
@@ -138,27 +145,36 @@ const SecurityDashboardContent = () => {
     }
   };
 
-  // Start a brand-new scan of the same repository
-  const handleRescan = async () => {
-    if (!scanResults?.repoUrl) {
+  // Start a brand-new scan of the same repository (with GitHub access when available)
+  const startScan = async (token?: string) => {
+    const repoUrl = failure?.repoUrl || scanResults?.repoUrl;
+    const branch = failure?.branch || scanResults?.branch;
+    if (!repoUrl) {
       fetchScanResults();
       return;
     }
+    setStarting(true);
     try {
       const response = await fetch(`${apiUrl}/api/scan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url: scanResults.repoUrl, branch: scanResults.branch || undefined }),
+        body: JSON.stringify({ repo_url: repoUrl, branch: branch || undefined, token: token || tokenFor(repoUrl) }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Rescan failed");
+      if (!response.ok) throw new Error(data.detail || "Could not start the scan");
       setScanResults(null);
       setProgressMap({});
+      setFailure(null);
+      setError(null);
       router.push(`/results?scanId=${data.scan_id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Rescan failed");
+      setError(err instanceof Error ? err.message : "Could not start the scan");
+    } finally {
+      setStarting(false);
     }
   };
+
+  const handleRescan = () => startScan();
 
   // Calculate security score color
   const getScoreColor = (score: number) => {
@@ -173,22 +189,42 @@ const SecurityDashboardContent = () => {
 
   // Error state
   if (error) {
+    const needsAccess = failure?.code === "repo_access";
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-gray-900">
-        <div className="max-w-md w-full px-6 py-8 rounded-lg bg-black/50 backdrop-blur-md border border-red-500/30 shadow-lg">
+      <div className="min-h-screen w-full flex items-center justify-center bg-gray-900 px-4">
+        <div className={`max-w-md w-full px-6 py-8 rounded-lg bg-black/50 backdrop-blur-md border shadow-lg ${needsAccess ? "border-blue-500/30" : "border-red-500/30"}`}>
           <div className="flex flex-col items-center justify-center space-y-6 text-center">
-            <AlertCircle className="h-16 w-16 text-red-400" />
+            {needsAccess ? (
+              <Lock className="h-14 w-14 text-blue-400" />
+            ) : (
+              <AlertCircle className="h-16 w-16 text-red-400" />
+            )}
             <h2 className="text-xl font-mono font-semibold text-white">
-              Failed to Load Security Data
+              {needsAccess ? "Private repository?" : "Failed to Load Security Data"}
             </h2>
-            <p className="text-red-300 font-mono text-sm">{error}</p>
-            <Button
-              onClick={fetchScanResults}
-              className="bg-red-900/70 hover:bg-red-800 text-red-100 border border-red-700/50 font-mono"
-            >
-              <RefreshCw className="h-4 w-4 mr-2" />
-              Retry
-            </Button>
+            {needsAccess ? (
+              <p className="text-blue-200 font-mono text-sm">
+                Coach could not open <span className="text-white break-all">{failure?.repoUrl}</span>. If it is
+                private, give Coach read access below. If it is public, check the link for typos.
+              </p>
+            ) : (
+              <p className="text-red-300 font-mono text-sm">{error}</p>
+            )}
+            {needsAccess ? (
+              <GithubAccess onToken={(t) => startScan(t)} busy={starting} />
+            ) : (
+              <Button
+                onClick={() => startScan()}
+                disabled={starting}
+                className="bg-red-900/70 hover:bg-red-800 text-red-100 border border-red-700/50 font-mono"
+              >
+                <RefreshCw className="h-4 w-4 mr-2" />
+                {starting ? "Starting..." : "Retry"}
+              </Button>
+            )}
+            <button onClick={handleClick} className="text-xs font-mono text-gray-400 hover:text-gray-200 underline">
+              Scan a different repository
+            </button>
           </div>
         </div>
       </div>
