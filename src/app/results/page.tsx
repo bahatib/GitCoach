@@ -62,6 +62,7 @@ const SecurityDashboardContent = () => {
 
   const searchParams = useSearchParams();
   const scanId = searchParams.get("scanId");
+  const scanMode = searchParams.get("mode") === "website" ? "website" : "repository";
   const router = useRouter();
 
   const handleClick = () => {
@@ -84,7 +85,7 @@ const SecurityDashboardContent = () => {
     const poll = async () => {
       try {
         if (!scanId) throw new Error("Scan ID not found");
-        const response = await fetch(`${apiUrl}/api/scan/${scanId}/status`);
+        const response = await fetch(`${apiUrl}/api/${scanMode === "website" ? "web-scan" : "scan"}/${scanId}/status`);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || `Error fetching scan results: ${response.status}`);
         if (data.status === "failed") {
@@ -110,7 +111,7 @@ const SecurityDashboardContent = () => {
       }
     };
     poll();
-  }, [scanId, apiUrl]);
+  }, [scanId, apiUrl, scanMode]);
 
   React.useEffect(() => {
     if (scanId) {
@@ -166,7 +167,7 @@ const SecurityDashboardContent = () => {
       setProgressMap({});
       setFailure(null);
       setError(null);
-      router.push(`/results?scanId=${data.scan_id}`);
+      router.push(`/results?scanId=${data.scan_id}&mode=repository`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start the scan");
     } finally {
@@ -184,7 +185,14 @@ const SecurityDashboardContent = () => {
   };
 
   const handleExportReport = () => {
-    if (scanResults) exportPdfReport(scanResults);
+    if (scanResults && scanMode === "repository") exportPdfReport(scanResults);
+    if (scanResults && scanMode === "website") {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(scanResults, null, 2)], { type: "application/json" }));
+      link.download = "coach-web-scan.json";
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }
   };
 
   // Error state
@@ -245,7 +253,7 @@ const SecurityDashboardContent = () => {
             </div>
 
             <h2 className="text-xl font-mono font-semibold text-white">
-              Analyzing Repository Security
+              {scanMode === "website" ? "Discovering Website Surface" : "Analyzing Repository Security"}
             </h2>
 
             <div className="w-full space-y-2">
@@ -315,7 +323,7 @@ const SecurityDashboardContent = () => {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-x-6 gap-y-2 text-blue-300 font-mono mb-8">
             <div className="flex items-center gap-2">
               <Terminal className="h-4 w-4" />
-              <span>{scanResults.repoName || "Repository Name"}</span>
+              <span>{scanMode === "website" ? scanResults.target_url : (scanResults.repoName || "Repository Name")}</span>
             </div>
             <div className="hidden sm:block h-1 w-1 rounded-full bg-blue-500"></div>
             <div className="flex items-center gap-2">
@@ -325,13 +333,13 @@ const SecurityDashboardContent = () => {
           </div>
 
           <div className="flex flex-wrap justify-center gap-3">
-            <Button
+            {scanMode === "repository" && <Button
               onClick={handleRescan}
               className="bg-gray-900 hover:bg-gray-800 text-gray-100 border border-gray-700 font-mono flex items-center gap-2"
             >
               <RefreshCw className="h-4 w-4" />
               Rescan
-            </Button>
+            </Button>}
             <Button 
             onClick={handleExportReport}
             className="bg-gray-900 hover:bg-gray-800 text-gray-100 border border-gray-700 font-mono flex items-center gap-2">
@@ -358,6 +366,7 @@ const SecurityDashboardContent = () => {
           </div>
         </div>
 
+        {scanMode === "website" ? <WebsiteFindings scanResults={scanResults} apiUrl={apiUrl} /> : <>
         {/* Security Score */}
         <div className="mb-10">
           <div className="bg-black/40 backdrop-blur-sm rounded-xl border border-blue-500/30 p-8 text-center max-w-md mx-auto hover:shadow-lg hover:shadow-blue-500/10 transition-all">
@@ -567,10 +576,40 @@ const SecurityDashboardContent = () => {
             </TabsContent>
           </Tabs>
         </div>
+        </>}
       </div>
     </div>
   );
 };
+
+function WebsiteFindings({ scanResults, apiUrl }: { scanResults: any; apiUrl: string }) {
+  const findings = scanResults.findings || [];
+  const summary = scanResults.summary || {};
+  const cards = [["API documentation", summary.api_documentation || 0], ["API endpoints", summary.api_endpoint || 0],
+    ["API candidates", summary.api_candidate || 0], ["Roles / credentials", (summary.role_reference || 0) + (summary.credential_indicator || 0)]];
+  return (
+    <div className="space-y-6">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {cards.map(([label, count]) => <div key={label} className="rounded-xl border border-blue-500/30 bg-black/40 p-5 text-center">
+          <div className="text-3xl font-mono text-white">{count}</div><div className="mt-1 text-xs font-mono text-blue-300">{label}</div>
+        </div>)}
+      </section>
+      <section className="rounded-xl border border-blue-500/30 bg-black/40 p-6">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div>
+          <h2 className="text-xl font-mono text-white">WEBSITE SURFACE FINDINGS</h2>
+          <p className="mt-1 text-sm font-mono text-gray-400">{scanResults.requests_made} requests · {scanResults.assets_analyzed || 0} source assets · {(scanResults.hosts_checked || []).length} related hosts · review findings before taking action</p>
+        </div><a href={`${apiUrl}/api/web-scan/${scanResults.scan_id}/report`} className="rounded border border-blue-500/30 px-3 py-2 text-sm font-mono text-blue-300">Download JSON</a></div>
+        {findings.length === 0 ? <p className="py-10 text-center font-mono text-gray-400">No API documentation, configuration files, or API candidates were discovered.</p> :
+          <div className="space-y-3">{findings.map((finding: any, index: number) => <article key={`${finding.category}-${finding.url}-${index}`} className="rounded-lg border border-gray-700 bg-gray-950/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2"><span className="rounded border border-blue-500/30 px-2 py-1 text-xs font-mono uppercase text-blue-300">{finding.category.replaceAll("_", " ")}</span>
+              <span className={`text-xs font-mono ${finding.severity === "HIGH" ? "text-red-400" : finding.severity === "MEDIUM" ? "text-yellow-400" : "text-gray-400"}`}>{finding.severity}{finding.status ? ` · HTTP ${finding.status}` : ""}</span></div>
+            <h3 className="mt-3 font-mono text-white">{finding.title}</h3><a href={finding.url} target="_blank" rel="noopener noreferrer" className="mt-1 block break-all text-sm font-mono text-cyan-300 underline">{finding.url}</a>
+            <p className="mt-2 text-sm font-mono text-gray-400">{finding.detail}{finding.content_type ? ` · ${finding.content_type}` : ""}</p>
+          </article>)}</div>}
+      </section>
+    </div>
+  );
+}
 
 // Vulnerability table component
 function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {

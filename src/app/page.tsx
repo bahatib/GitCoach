@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRouter } from "next/navigation";
 import { tokenFor } from "@/lib/githubAuth";
 import { GithubAccess } from "@/components/GithubAccess";
+import { useSearchParams } from "next/navigation";
 import {
   Shield,
   Search,
@@ -22,13 +23,19 @@ export default function Home() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [repoUrl, setRepoUrl] = useState("");
+  const [scanMode, setScanMode] = useState<"repository" | "website">("repository");
+  const [depth, setDepth] = useState<"standard" | "extended">("extended");
   const [error, setError] = useState("");
   const router = useRouter();
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get("mode") === "website") setScanMode("website");
+  }, [searchParams]);
 
   const handleScan = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!repoUrl) {
-      setError("Please enter a repository URL");
+      setError(scanMode === "website" ? "Please enter a website URL" : "Please enter a repository URL");
       return;
     }
 
@@ -42,12 +49,14 @@ export default function Home() {
 
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-      const response = await fetch(`${apiUrl}/api/scan`, {
+      const response = await fetch(`${apiUrl}${scanMode === "website" ? "/api/web-scan" : "/api/scan"}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ repo_url: repoUrl, token: tokenFor(repoUrl) }),
+        body: JSON.stringify(scanMode === "website"
+          ? { target_url: repoUrl, depth }
+          : { repo_url: repoUrl, token: tokenFor(repoUrl) }),
       });
 
       const data = await response.json();
@@ -61,7 +70,7 @@ export default function Home() {
 
       // Navigate to results page with scan ID
       setTimeout(() => {
-        router.push(`/results?scanId=${data.scan_id}`);
+        router.push(`/results?scanId=${data.scan_id}&mode=${scanMode}`);
       }, 500);
     } catch (error) {
       clearInterval(interval);
@@ -103,12 +112,16 @@ export default function Home() {
             {isScanning ? (
               <CyberLoadingState progress={scanProgress} />
             ) : (
-              <CyberScanForm
+        <CyberScanForm
                 onScan={handleScan}
                 onAccessReady={() => (repoUrl ? handleScan() : setError("Enter the repository URL, then scan"))}
                 repoUrl={repoUrl}
                 setRepoUrl={setRepoUrl}
                 error={error}
+          scanMode={scanMode}
+          setScanMode={setScanMode}
+          depth={depth}
+          setDepth={setDepth}
               />
             )}
           </div>
@@ -164,12 +177,20 @@ function CyberScanForm({
   repoUrl,
   setRepoUrl,
   error,
+  scanMode,
+  setScanMode,
+  depth,
+  setDepth,
 }: {
   onScan: (e: React.FormEvent) => void;
   onAccessReady: () => void;
   repoUrl: string;
   setRepoUrl: (url: string) => void;
   error: string;
+  scanMode: "repository" | "website";
+  setScanMode: (mode: "repository" | "website") => void;
+  depth: "standard" | "extended";
+  setDepth: (depth: "standard" | "extended") => void;
 }) {
   const [privateOpen, setPrivateOpen] = useState(false);
   return (
@@ -189,8 +210,17 @@ function CyberScanForm({
       </div>
 
       <h3 className="text-xl font-mono text-center text-white mb-6">
-        SCAN REPOSITORY
+        SECURITY SCAN
       </h3>
+
+      <div className="grid grid-cols-2 gap-2 mb-5 rounded-lg border border-blue-500/20 bg-gray-950/70 p-1">
+        {(["repository", "website"] as const).map((mode) => (
+          <button key={mode} type="button" onClick={() => setScanMode(mode)}
+            className={`rounded-md px-3 py-2 text-sm font-mono capitalize transition ${scanMode === mode ? "bg-blue-900 text-blue-100" : "text-gray-400 hover:text-white"}`}>
+            {mode === "repository" ? "Code repository" : "Live website"}
+          </button>
+        ))}
+      </div>
 
       <form onSubmit={onScan} className="space-y-4">
         <div className="relative">
@@ -198,13 +228,25 @@ function CyberScanForm({
             <Search className="h-5 w-5 text-blue-500" />
           </div>
           <Input
-            type="text"
+            type="url"
             value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="Enter GitHub repository URL"
+            placeholder={scanMode === "website" ? "https://your-site.example" : "https://github.com/owner/repository"}
             className="pl-10 bg-gray-900 border-blue-500/30 text-white font-mono focus:border-blue-400 focus:ring-blue-400/20"
           />
         </div>
+
+        {scanMode === "website" && (
+          <div className="rounded-lg border border-blue-500/20 bg-gray-950/50 p-4">
+            <label htmlFor="scan-depth" className="block text-sm font-mono text-blue-200 mb-2">Discovery depth</label>
+            <select id="scan-depth" value={depth} onChange={(e) => setDepth(e.target.value as "standard" | "extended")}
+              className="w-full rounded-md border border-blue-500/30 bg-gray-900 px-3 py-2 font-mono text-white">
+              <option value="standard">Standard · common docs and config paths</option>
+              <option value="extended">Extended · more API routes and common subdomains</option>
+            </select>
+            <p className="mt-2 text-xs font-mono text-gray-400">Inspects linked JS/TS bundles and source maps for routes, role names, and redacted credential indicators. Extended mode probes common API paths and related subdomains. HTTPS/public hosts only; scan authorized sites.</p>
+          </div>
+        )}
 
         {error && (
           <div className="bg-red-900/20 border border-red-500/30 p-3 rounded-md">
@@ -221,14 +263,14 @@ function CyberScanForm({
             className="bg-blue-900/70 hover:bg-blue-800 text-blue-100 border border-blue-700/50 font-mono flex items-center gap-2 px-6 py-6"
           >
             <Scan className="h-5 w-5" />
-            SCAN REPOSITORY
+            {scanMode === "website" ? "SCAN WEBSITE" : "SCAN REPOSITORY"}
             <ArrowRight className="h-5 w-5 ml-1" />
           </Button>
         </div>
 
         <div className="pt-4 text-center">
           <p className="text-blue-300/70 text-xs font-mono">
-            Example: https://github.com/username/repository
+            {scanMode === "website" ? "Example: https://your-site.example" : "Example: https://github.com/username/repository"}
           </p>
         </div>
       </form>
@@ -241,7 +283,7 @@ function CyberScanForm({
         >
           <Lock className="h-4 w-4" /> Scanning a private repository? {privateOpen ? "▴" : "▾"}
         </button>
-        {privateOpen && (
+        {privateOpen && scanMode === "repository" && (
           <div className="mt-4">
             <GithubAccess compact onToken={onAccessReady} />
           </div>
