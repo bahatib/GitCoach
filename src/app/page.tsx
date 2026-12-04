@@ -1,12 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRouter } from "next/navigation";
 import { tokenFor } from "@/lib/githubAuth";
 import { GithubAccess } from "@/components/GithubAccess";
-import { useSearchParams } from "next/navigation";
 import {
   Shield,
   Search,
@@ -27,10 +26,6 @@ export default function Home() {
   const [depth, setDepth] = useState<"standard" | "extended">("extended");
   const [error, setError] = useState("");
   const router = useRouter();
-  const searchParams = useSearchParams();
-  useEffect(() => {
-    if (searchParams.get("mode") === "website") setScanMode("website");
-  }, [searchParams]);
 
   const handleScan = async (e?: React.FormEvent) => {
     e?.preventDefault();
