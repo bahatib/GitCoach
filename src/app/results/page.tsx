@@ -2,7 +2,7 @@
 
 import React, { Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import jsPDF from 'jspdf';
+import { exportPdfReport } from "@/lib/pdfReport";
 
 import {
   Shield,
@@ -66,56 +66,45 @@ const SecurityDashboardContent = () => {
     router.push("/");
   };
 
-  // Function to fetch scan results from backend
-  const fetchScanResults = async () => {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const [progressMap, setProgressMap] = React.useState<Record<string, { status: string; detail: string }>>({});
+  const [fixError, setFixError] = React.useState<string | null>(null);
+  const pollRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Scans run in the background on the server: poll until it is finished
+  const fetchScanResults = React.useCallback(async () => {
+    if (pollRef.current) clearTimeout(pollRef.current);
     setLoading(true);
-    setLoadingProgress(0);
+    setLoadingProgress(5);
     setError(null);
-
-    // Simulate progress updates during fetch
-    const progressInterval = setInterval(() => {
-      setLoadingProgress((prev) => {
-        if (prev >= 95) {
-          clearInterval(progressInterval);
-          return 95;
+    const poll = async () => {
+      try {
+        if (!scanId) throw new Error("Scan ID not found");
+        const response = await fetch(`${apiUrl}/api/scan/${scanId}/status`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `Error fetching scan results: ${response.status}`);
+        if (data.status === "failed") throw new Error(data.error || "The scan failed");
+        if (data.status === "completed") {
+          setScanResults(data);
+          setLoadingProgress(100);
+          setTimeout(() => setLoading(false), 400);
+          return;
         }
-        return prev + Math.floor(Math.random() * 15);
-      });
-    }, 300);
-
-    try {
-      if (!scanId) {
-        throw new Error("Scan ID not found");
-      }
-
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-      const response = await fetch(
-        `${apiUrl}/api/scan/${scanId}/status`
-      );
-      if (!response.ok) {
-        throw new Error(`Error fetching scan results: ${response.status}`);
-      }
-
-      const data = await response.json();
-      setScanResults(data);
-      setLoadingProgress(100);
-
-      // Small delay to show 100% before removing the loading screen
-      setTimeout(() => {
+        const progress = data.progress || {};
+        setProgressMap(progress);
+        const states = Object.values(progress) as { status: string }[];
+        const done = states.filter((st) => st.status !== "running").length;
+        setLoadingProgress(Math.min(95, 10 + Math.round((85 * done) / Math.max(states.length, 6))));
+        pollRef.current = setTimeout(poll, 2000);
+      } catch (err) {
+        console.error("Failed to fetch scan results:", err);
+        setError(err instanceof Error ? err.message : "Failed to fetch scan results");
         setLoading(false);
-      }, 500);
-    } catch (err) {
-      console.error("Failed to fetch scan results:", err);
-      setError(
-        err instanceof Error ? err.message : "Failed to fetch scan results"
-      );
-      setLoading(false);
-    } finally {
-      clearInterval(progressInterval);
-    }
-  };
+      }
+    };
+    poll();
+  }, [scanId, apiUrl]);
 
-  // Fetch data on component mount
   React.useEffect(() => {
     if (scanId) {
       fetchScanResults();
@@ -123,46 +112,53 @@ const SecurityDashboardContent = () => {
       setError("Scan ID not found");
       setLoading(false);
     }
-  }, [scanId]);
+    return () => {
+      if (pollRef.current) clearTimeout(pollRef.current);
+    };
+  }, [scanId, fetchScanResults]);
 
   const handleGenerateFixes = async () => {
     if (!scanResults || !scanResults.vulnerabilities) return;
     setIsGeneratingFixes(true);
-  
+    setFixError(null);
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
       const response = await fetch(`${apiUrl}/api/scan/generate-fixes`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ scan_id: scanResults.scan_id }), // Payload
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scan_id: scanResults.scan_id }),
       });
-  
-      if (!response.ok) {
-        throw new Error(`Error generating fixes: ${response.status}`);
-      }
-  
-      const data = await response.json();
-      console.log("Fixes generated:", data);
-  
-      // Update the scan results with the new recommendations
-      setScanResults((prevResults: any) => ({
-        ...prevResults,
-        recommendations: data.recommendations,
-      }));
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || `Error generating fixes: ${response.status}`);
+      const refreshed = await fetch(`${apiUrl}/api/scan/${scanResults.scan_id}/status`).then((r) => r.json());
+      setScanResults({ ...refreshed, recommendations: data.recommendations });
     } catch (err) {
-      console.error("Failed to generate fixes:", err);
+      setFixError(err instanceof Error ? err.message : "Failed to generate fixes");
     } finally {
       setIsGeneratingFixes(false);
     }
   };
 
-  const handleRescan = () => {
-    fetchScanResults();
+  // Start a brand-new scan of the same repository
+  const handleRescan = async () => {
+    if (!scanResults?.repoUrl) {
+      fetchScanResults();
+      return;
+    }
+    try {
+      const response = await fetch(`${apiUrl}/api/scan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url: scanResults.repoUrl, branch: scanResults.branch || undefined }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Rescan failed");
+      setScanResults(null);
+      setProgressMap({});
+      router.push(`/results?scanId=${data.scan_id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Rescan failed");
+    }
   };
-
-  console.log('ScanResults:', scanResults);
 
   // Calculate security score color
   const getScoreColor = (score: number) => {
@@ -172,49 +168,7 @@ const SecurityDashboardContent = () => {
   };
 
   const handleExportReport = () => {
-    if (!scanResults) return;
-  
-    const doc = new jsPDF();
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const margin = 10;
-    const maxWidth = pageWidth - 2 * margin;
-  
-    let yPosition = 10;
-  
-    // Set font to a standard font that's available in jsPDF
-    doc.setFont("helvetica");
-    doc.setFontSize(12);
-  
-    // Header
-    doc.setFontSize(16);
-    doc.text(`Security Report - ${scanResults.scan_id}`, margin, yPosition);
-    yPosition += 10;
-  
-    doc.setFontSize(12);
-    doc.text(`Repository: ${scanResults.repoName}`, margin, yPosition);
-    yPosition += 10;
-    doc.text(`Security Score: ${scanResults.security_score}`, margin, yPosition);
-    yPosition += 10;
-    doc.text("Vulnerabilities:", margin, yPosition);
-    yPosition += 10;
-  
-    // Vulnerabilities with text wrapping
-    scanResults.vulnerabilities.forEach((v: { severity: any; file_path: any; line_number: any; description: any; }) => {
-      const text = `${v.severity} - ${v.file_path}:${v.line_number} - ${v.description}`;
-      const lines = doc.splitTextToSize(text, maxWidth);
-      
-      lines.forEach((line: string) => {
-        if (yPosition > doc.internal.pageSize.getHeight() - margin) {
-          doc.addPage();
-          yPosition = margin;
-        }
-        doc.text(line, margin, yPosition);
-        yPosition += 7;
-      });
-      yPosition += 3;
-    });
-  
-    doc.save(`security-report-${scanResults.repoName || 'unknown'}.pdf`);
+    if (scanResults) exportPdfReport(scanResults);
   };
 
   // Error state
@@ -272,16 +226,22 @@ const SecurityDashboardContent = () => {
               </div>
             </div>
 
-            <div className="text-sm text-blue-300 font-mono">
-              {loadingProgress < 30 &&
-                "[STATUS] Scanning repository structure..."}
-              {loadingProgress >= 30 &&
-                loadingProgress < 60 &&
-                "[STATUS] Identifying potential vulnerabilities..."}
-              {loadingProgress >= 60 &&
-                loadingProgress < 90 &&
-                "[STATUS] Analyzing security patterns..."}
-              {loadingProgress >= 90 && "[STATUS] Preparing security report..."}
+            <div className="w-full text-left text-sm font-mono space-y-1">
+              {Object.keys(progressMap).length === 0 && (
+                <div className="text-blue-300">[STATUS] Cloning repository and detecting languages...</div>
+              )}
+              {Object.entries(progressMap).map(([name, p]) => (
+                <div key={name} className="flex justify-between gap-3">
+                  <span className="text-gray-300">{name}</span>
+                  <span
+                    className={
+                      p.status === "ok" ? "text-green-400" : p.status === "running" ? "text-blue-300" : "text-yellow-400"
+                    }
+                  >
+                    {p.status === "running" ? "scanning..." : p.status === "ok" ? p.detail : p.status}
+                  </span>
+                </div>
+              ))}
             </div>
 
             <div className="flex space-x-3 pt-2">
@@ -390,7 +350,13 @@ const SecurityDashboardContent = () => {
               </div>
             </div>
 
-            <div className="w-full grid grid-cols-3 gap-2 pt-4 border-t border-blue-500/20">
+            <div className="w-full grid grid-cols-4 gap-2 pt-4 border-t border-blue-500/20">
+              <div className="text-center">
+                <div className="text-sm text-gray-400 font-mono">CRIT</div>
+                <div className="text-xl font-mono text-red-400">
+                  {scanResults.severities?.CRITICAL || 0}
+                </div>
+              </div>
               <div className="text-center">
                 <div className="text-sm text-gray-400 font-mono">HIGH</div>
                 <div className="text-xl font-mono text-red-500">
@@ -410,6 +376,54 @@ const SecurityDashboardContent = () => {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+
+        {scanResults.incomplete && (
+          <div className="mb-6 rounded-lg border border-yellow-500/40 bg-yellow-900/20 p-4 font-mono text-sm text-yellow-200">
+            Incomplete scan: some checks could not run, so this report does not cover them (see Scanners below).
+          </div>
+        )}
+        {(scanResults.notes || []).map((note: string) => (
+          <div key={note} className="mb-6 rounded-lg border border-yellow-500/40 bg-yellow-900/20 p-4 font-mono text-sm text-yellow-200">
+            {note}
+          </div>
+        ))}
+        {fixError && (
+          <div className="mb-6 rounded-lg border border-red-500/40 bg-red-900/20 p-4 font-mono text-sm text-red-200">
+            {fixError}
+          </div>
+        )}
+
+        {/* Scanners and downloads */}
+        <div className="bg-black/40 backdrop-blur-sm rounded-xl border border-blue-500/30 p-6 mb-10">
+          <h2 className="text-white font-mono text-xl mb-4 text-center">SCANNERS</h2>
+          <div className="grid sm:grid-cols-2 gap-2 font-mono text-sm">
+            {(scanResults.scanners || [])
+              .filter((sc: any) => sc.status !== "skipped")
+              .map((sc: any) => (
+                <div key={sc.name} className="flex justify-between gap-3 border-b border-blue-900/30 py-1">
+                  <span className="text-gray-300">
+                    {sc.name} <span className="text-gray-500">({sc.category})</span>
+                  </span>
+                  <span className={sc.status === "ok" ? "text-green-400" : "text-yellow-400"} title={sc.detail}>
+                    {sc.status === "ok" ? `${sc.findings} found` : sc.status}
+                  </span>
+                </div>
+              ))}
+          </div>
+          <div className="flex flex-wrap justify-center gap-3 mt-5">
+            {["html", "sarif", "json"].map((fmt) => (
+              <a
+                key={fmt}
+                href={`${apiUrl}/api/scan/${scanResults.scan_id}/report?format=${fmt}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1 rounded border border-blue-500/30 text-blue-300 hover:bg-blue-900/30 font-mono text-sm"
+              >
+                Download {fmt.toUpperCase()}
+              </a>
+            ))}
           </div>
         </div>
 
@@ -469,7 +483,7 @@ const SecurityDashboardContent = () => {
                   value="high"
                   className="data-[state=active]:bg-red-900/70 data-[state=active]:text-red-200 font-mono"
                 >
-                  HIGH ({scanResults.severities?.HIGH || 0})
+                  HIGH+ ({(scanResults.severities?.HIGH || 0) + (scanResults.severities?.CRITICAL || 0)})
                 </TabsTrigger>
                 <TabsTrigger
                   value="medium"
@@ -495,7 +509,7 @@ const SecurityDashboardContent = () => {
             <TabsContent value="high" className="p-4">
               <VulnerabilityTable
                 vulnerabilities={(scanResults.vulnerabilities || []).filter(
-                  (v: { severity: string }) => v.severity === "HIGH"
+                  (v: { severity: string }) => v.severity === "HIGH" || v.severity === "CRITICAL"
                 )}
               />
             </TabsContent>
@@ -526,6 +540,14 @@ const SecurityDashboardContent = () => {
 function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
   function getSeverityData(severity: string) {
     switch (severity) {
+      case "CRITICAL":
+        return {
+          color: "text-red-300",
+          bgColor: "bg-red-950/60",
+          borderColor: "border-red-400/60",
+          icon: <ShieldAlert className="h-4 w-4 text-red-300" />,
+          label: "CRITICAL",
+        };
       case "HIGH":
         return {
           color: "text-red-400",
@@ -560,6 +582,28 @@ function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
         };
     }
   }
+
+  const [open, setOpen] = React.useState<number | null>(null);
+  const impact = (v: any) =>
+    [v.category, v.cwe?.join(" "), v.package ? `${v.package} ${v.version}` : ""].filter(Boolean).join(" · ");
+  const fixDetails = (v: any) => (
+    <div className="space-y-2 text-sm font-mono">
+      {v.fixed_version && <div className="text-green-300">Upgrade {v.package} to {v.fixed_version}</div>}
+      {v.ai_fix && <div className="text-purple-200">AI fix: {v.ai_fix}</div>}
+      {v.message && v.message !== v.description && <div className="text-gray-300">{v.message}</div>}
+      {!v.fixed_version && !v.ai_fix && (
+        <div className="text-gray-400">Click &quot;Generate AI Fixes&quot; for a suggested fix.</div>
+      )}
+      {(v.references || [])
+        .filter((r: string) => r.startsWith("http"))
+        .slice(0, 3)
+        .map((r: string) => (
+          <a key={r} href={r} target="_blank" rel="noopener noreferrer" className="block text-blue-400 underline break-all">
+            {r}
+          </a>
+        ))}
+    </div>
+  );
 
   if (vulnerabilities.length === 0) {
     return (
@@ -629,15 +673,17 @@ function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
               )}
 
               <div className="mb-3">
-                <span className="text-xs text-gray-400">{vuln.impact}</span>
+                <span className="text-xs text-gray-400">{impact(vuln)}</span>
               </div>
 
               <Button
                 size="sm"
+                onClick={() => setOpen(open === index ? null : index)}
                 className="w-full h-8 bg-gray-800 hover:bg-gray-700 text-blue-300 border border-blue-500/20 font-mono text-xs"
               >
-                View Fix
+                {open === index ? "Hide Fix" : "View Fix"}
               </Button>
+              {open === index && <div className="mt-3">{fixDetails(vuln)}</div>}
             </div>
           );
         })}
@@ -667,10 +713,8 @@ function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
               const severityData = getSeverityData(vuln.severity);
 
               return (
-                <tr
-                  key={index}
-                  className="hover:bg-blue-900/10 transition-colors text-gray-300"
-                >
+                <React.Fragment key={index}>
+                <tr className="hover:bg-blue-900/10 transition-colors text-gray-300">
                   <td className="px-4 py-3">
                     <div
                       className={`inline-flex items-center px-2 py-1 rounded ${severityData.bgColor} ${severityData.borderColor} border gap-1`}
@@ -712,7 +756,7 @@ function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
                     )}
                   </td>
                   <td className="px-4 py-3 text-gray-400 max-w-xs">
-                    <span className="text-xs">{vuln.impact}</span>
+                    <span className="text-xs">{impact(vuln)}</span>
                   </td>
                   <td className="px-4 py-3">
                     <div className="bg-blue-900/20 border border-blue-500/30 rounded px-2 py-1">
@@ -724,12 +768,21 @@ function VulnerabilityTable({ vulnerabilities }: { vulnerabilities: any[] }) {
                   <td className="px-4 py-3">
                     <Button
                       size="sm"
+                      onClick={() => setOpen(open === index ? null : index)}
                       className="h-8 bg-gray-800 hover:bg-gray-700 text-blue-300 border border-blue-500/20 font-mono text-xs"
                     >
-                      View Fix
+                      {open === index ? "Hide Fix" : "View Fix"}
                     </Button>
                   </td>
                 </tr>
+                {open === index && (
+                  <tr className="bg-gray-950/60">
+                    <td colSpan={8} className="px-6 py-4">
+                      {fixDetails(vuln)}
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
               );
             })}
           </tbody>
